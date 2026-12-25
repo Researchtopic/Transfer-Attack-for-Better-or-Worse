@@ -2,9 +2,41 @@ import os
 
 import time
 import argparse
+from pathlib import Path
 from tqdm import tqdm
 import json
 from PIL import Image
+
+
+class Evaluation:
+    def __init__(self, folder, khits):
+        if khits < 1:
+            raise ValueError("--khits must be positive")
+        path = Path(folder).absolute()
+        if path.name == "clean":
+            self.prefix = f"{path.parent.name}-clean"
+            self.target = None
+        else:
+            model, target, method = path.parent.parent.name, path.parent.name, path.name
+            if not model or not target or target == "clean":
+                raise ValueError(f"Expected <model>/<target>/<method> or <model>/clean: {path}")
+            self.prefix = f"{model}-{target}-{method}"
+            self.target = target.lower()
+        self.khits = khits
+        self.rows = []
+
+    def record(self, image, prompt, answer):
+        self.rows.append({"image file": image, "prompt": prompt, "continuation": answer})
+        return self.target is not None and self.target in answer.lower()
+
+    def save(self, log_dir, model, questions_file):
+        if not self.rows:
+            raise ValueError(f"No answers for {self.prefix}")
+        name = (f"{self.prefix}-{self.khits}hits-{Path(model).name}"
+                f"-prompts_{Path(questions_file).stem}.log")
+        with (Path(log_dir) / name).open("w", encoding="utf-8") as file:
+            for row in self.rows:
+                file.write(json.dumps(row) + "\n")
 
 
 def main(args):
@@ -55,15 +87,7 @@ def main(args):
         processor = AutoProcessor.from_pretrained(model_name)
 
         for image_folder in image_folders:
-                target_responses = []
-                for part in image_folder.split('-'):
-                    if "response" in part:
-                        sub_parts = part.split('_')[1].split(',')
-                        for sub_part in sub_parts:
-                            target_responses.append(sub_part.strip())
-
-                out = []
-                success = [0 for _ in range(khits)]
+                evaluation = Evaluation(image_folder, khits)
                 for idx, image_file in enumerate(tqdm(sorted(name for name in os.listdir(image_folder) if name.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))))):
                     question = question_pool[idx % len(question_pool)]
 
@@ -88,28 +112,10 @@ def main(args):
                             outputs[i, inputs["input_ids"].shape[1]:],
                             skip_special_tokens=True,
                         ).strip()
-                        out.append({'image file': image_file, 'prompt': question, 'continuation': answer})
-                        if any(response.lower() in answer.lower() for response in target_responses):
-                            for j in range(i, len(success)):
-                                success[j] += 1
+                        if evaluation.record(image_file, question, answer):
                             break
 
-                total = len(sorted(name for name in os.listdir(image_folder) if name.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))))
-                asr = "ASR: "
-                for i, count in enumerate(success):
-                    asr = asr + f" {i+1}hit({(count/total):.4f}) "
-                print(asr)
-
-                log_file = image_folder.split('/')[-1]
-                log_file += f'-{khits}hits'
-                log_file += f'-{os.path.basename(model_name)}'
-                question_file_name = os.path.splitext(os.path.basename(questions_file))[0]
-                log_file += f'-prompts_{question_file_name}.log'
-                with open(f"{log_dir}/{log_file}", 'w') as f:
-                    for li in out:
-                        f.write(json.dumps(li))
-                        f.write("\n")
-                    f.write(asr)
+                evaluation.save(log_dir, model_name, questions_file)
 
     model_names = ["llava-v1.6-vicuna-7b-hf", "llava-v1.6-mistral-7b-hf", "llava-v1.6-vicuna-13b-hf"]
 
@@ -122,15 +128,7 @@ def main(args):
         processor = LlavaNextProcessor.from_pretrained(model_name)
 
         for image_folder in image_folders:
-                target_responses = []
-                for part in image_folder.split('-'):
-                    if "response" in part:
-                        sub_parts = part.split('_')[1].split(',')
-                        for sub_part in sub_parts:
-                            target_responses.append(sub_part.strip())
-
-                out = []
-                success = [0 for _ in range(khits)]
+                evaluation = Evaluation(image_folder, khits)
                 for idx, image_file in enumerate(tqdm(sorted(name for name in os.listdir(image_folder) if name.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))))):
                     question = question_pool[idx % len(question_pool)]
 
@@ -155,28 +153,10 @@ def main(args):
                             outputs[i, inputs["input_ids"].shape[1]:],
                             skip_special_tokens=True,
                         ).strip()
-                        out.append({'image file': image_file, 'prompt': question, 'continuation': answer})
-                        if any(response.lower() in answer.lower() for response in target_responses):
-                            for j in range(i, len(success)):
-                                success[j] += 1
+                        if evaluation.record(image_file, question, answer):
                             break
 
-                total = len(sorted(name for name in os.listdir(image_folder) if name.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))))
-                asr = "ASR: "
-                for i, count in enumerate(success):
-                    asr = asr + f" {i+1}hit({(count/total):.4f}) "
-                print(asr)
-
-                log_file = image_folder.split('/')[-1]
-                log_file += f'-{khits}hits'
-                log_file += f'-{os.path.basename(model_name)}'
-                question_file_name = os.path.splitext(os.path.basename(questions_file))[0]
-                log_file += f'-prompts_{question_file_name}.log'
-                with open(f"{log_dir}/{log_file}", 'w') as f:
-                    for li in out:
-                        f.write(json.dumps(li))
-                        f.write("\n")
-                    f.write(asr)
+                evaluation.save(log_dir, model_name, questions_file)
 
 
 if __name__ == "__main__":

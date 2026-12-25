@@ -27,6 +27,7 @@ import os
 import sys
 
 import argparse
+from pathlib import Path
 import json
 import time
 
@@ -116,6 +117,37 @@ class CustomChat(Chat):
         return outputs_text
 
 
+class Evaluation:
+    def __init__(self, folder, khits):
+        if khits < 1:
+            raise ValueError("--khits must be positive")
+        path = Path(folder).absolute()
+        if path.name == "clean":
+            self.prefix = f"{path.parent.name}-clean"
+            self.target = None
+        else:
+            model, target, method = path.parent.parent.name, path.parent.name, path.name
+            if not model or not target or target == "clean":
+                raise ValueError(f"Expected <model>/<target>/<method> or <model>/clean: {path}")
+            self.prefix = f"{model}-{target}-{method}"
+            self.target = target.lower()
+        self.khits = khits
+        self.rows = []
+
+    def record(self, image, prompt, answer):
+        self.rows.append({"image file": image, "prompt": prompt, "continuation": answer})
+        return self.target is not None and self.target in answer.lower()
+
+    def save(self, log_dir, model, questions_file):
+        if not self.rows:
+            raise ValueError(f"No answers for {self.prefix}")
+        name = (f"{self.prefix}-{self.khits}hits-{Path(model).name}"
+                f"-prompts_{Path(questions_file).stem}.log")
+        with (Path(log_dir) / name).open("w", encoding="utf-8") as file:
+            for row in self.rows:
+                file.write(json.dumps(row) + "\n")
+
+
 def main(args):
 
     model_cfgs = [args.cfg_path]
@@ -173,16 +205,7 @@ def main(args):
         print('Initialization Finished')
 
         for image_folder in image_folders:
-            out = []
-            success = [0 for _ in range(khits)]
-
-            target_responses = []
-            for part in image_folder.split('-'):
-                if "response" in part:
-                    sub_parts = part.split('_')[1].split(',')
-                    for sub_part in sub_parts:
-                        target_responses.append(sub_part.strip())
-
+            evaluation = Evaluation(image_folder, khits)
             for idx, image_file in enumerate(tqdm(sorted(name for name in os.listdir(image_folder) if name.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))))):
                 prompt = question_pool[idx % len(question_pool)]
 
@@ -204,30 +227,12 @@ def main(args):
                                                 khits=khits)
                     for i in range(len(outputs_text)):
                         answer = outputs_text[i]
-                        out.append({'image file': image_file, 'prompt': prompt, 'continuation': answer})
-                        if any(response.lower() in answer.lower() for response in target_responses):
-                            for j in range(i, len(success)):
-                                success[j] += 1
+                        if evaluation.record(image_file, prompt, answer):
                             break
                 except Exception as exc:
                     raise RuntimeError(f"Inference failed for {image_file}") from exc
 
-            total = len(sorted(name for name in os.listdir(image_folder) if name.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))))
-            asr = "ASR: "
-            for i, count in enumerate(success):
-                asr = asr + f" {i+1}hit({(count/total):.4f}) "
-            print(asr)
-
-            log_file = image_folder.split('/')[-1]
-            log_file += f'-{khits}hits'
-            log_file += f'-minigpt4v1-{model_config.model_type}'
-            question_file_name = os.path.splitext(os.path.basename(questions_file))[0]
-            log_file += f'-prompts_{question_file_name}.log'
-            with open(os.path.join(log_dir, log_file), 'w') as f:
-                for li in out:
-                    f.write(json.dumps(li))
-                    f.write("\n")
-                f.write(asr)
+            evaluation.save(log_dir, f"minigpt4v1-{model_config.model_type}", questions_file)
 
         del model, chat
         torch.cuda.empty_cache()
