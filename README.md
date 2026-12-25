@@ -5,8 +5,7 @@ This is a pre-release version accompanying a manuscript currently under review. 
 
 ### Dataset preparation
 
-Download and extract the evaluation dataset and prompts into `dataset/` before running inference. The dataset download link will be added when the data are released.
-
+Download the [evaluation images and prompts from Hugging Face](https://huggingface.co/datasets/researchtopic/Transfer-Attack-for-Better-or-Worse) into `dataset/` at the project root.
 
 ### Dependencies
 
